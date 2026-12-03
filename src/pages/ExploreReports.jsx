@@ -23,19 +23,15 @@ function ExploreReports() {
       try {
         setLoading(true)
 
-        // Automatically detects current IP or localhost and appends port 5000
-        const host = window.location.hostname || 'localhost'
-        const API_URL = `http://${host}:5000`
-
-        // Fetch Live Reports
-        const reportsRes = await fetch(`${API_URL}/api/admin/reports`)
+        // Same-origin API works locally and on Render without hardcoded hostnames.
+        const reportsRes = await fetch('/api/reports')
         if (reportsRes.ok) {
           const reportsData = await reportsRes.json()
           setReports(Array.isArray(reportsData) ? reportsData : [])
         }
 
         // Fetch Live Stats
-        const statsRes = await fetch(`${API_URL}/api/admin/stats`)
+        const statsRes = await fetch('/api/stats')
         if (statsRes.ok) {
           const statsData = await statsRes.json()
           setStats(statsData)

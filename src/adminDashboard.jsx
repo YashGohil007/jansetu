@@ -1,10 +1,10 @@
-﻿import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Activity, AlertTriangle, BarChart3, CheckCircle2, ClipboardList, Clock3, FileText, LogOut, Map, Menu, RefreshCw, Search, Settings, X } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { clearDemoAuth, getDemoUser } from './auth'
 import { CircleMarker, MapContainer, Popup, TileLayer } from 'react-leaflet'
 
-const API_URL = 'http://localhost:5000'
+const API_URL = ''
 const statusLabels = { reported: 'Reported', verified: 'Verified', assigned: 'Assigned', in_progress: 'In Progress', resolved: 'Resolved', closed: 'Closed', reopened: 'Reopened' }
 const statusOrder = ['reported', 'verified', 'assigned', 'in_progress', 'resolved']
 const statusOptions = ['Pending', 'In Progress', 'Resolved']

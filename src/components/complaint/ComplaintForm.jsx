@@ -82,12 +82,14 @@ function ComplaintForm() {
       // Extract formatted address string or default coordinates string
       const locationText = location.address || `${location.coordinates[0].toFixed(4)}, ${location.coordinates[1].toFixed(4)}`
       formData.append('location', locationText)
+      formData.append('latitude', String(location.coordinates[0]))
+      formData.append('longitude', String(location.coordinates[1]))
 
       if (photo) {
         formData.append('image', photo)
       }
 
-      const response = await fetch('http://localhost:5000/api/complaints', {
+      const response = await fetch('/api/complaints', {
         method: 'POST',
         body: formData,
       })

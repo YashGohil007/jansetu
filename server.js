@@ -1,195 +1,225 @@
-import express from 'express';
-import mongoose from 'mongoose';
-import cors from 'cors';
-import dotenv from 'dotenv';
-import multer from 'multer';
-import path from 'path';
-import fs from 'fs';
-import dns from 'dns';
+import express from 'express'
+import mongoose from 'mongoose'
+import dotenv from 'dotenv'
+import multer from 'multer'
+import path from 'path'
+import fs from 'fs'
+import crypto from 'crypto'
+import jwt from 'jsonwebtoken'
+import helmet from 'helmet'
+import rateLimit from 'express-rate-limit'
+import { fileURLToPath } from 'url'
 
-// Fix DNS resolution issues on Windows/macOS for SRV records
-dns.setServers(['8.8.8.8', '1.1.1.1']);
+dotenv.config()
 
-dotenv.config();
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
+const app = express()
+const PORT = Number(process.env.PORT) || 5000
+const uploadDir = path.resolve(process.env.UPLOAD_DIR || path.join(__dirname, 'uploads'))
+fs.mkdirSync(uploadDir, { recursive: true })
 
-const app = express();
-const PORT = process.env.PORT || 5000;
+app.disable('x-powered-by')
+app.set('trust proxy', 1)
+app.use(helmet({ contentSecurityPolicy: false }))
+app.use(express.json({ limit: '100kb' }))
+app.use(express.urlencoded({ extended: true, limit: '100kb' }))
+app.use('/uploads', express.static(uploadDir, { fallthrough: false, maxAge: '1d' }))
 
-app.use(
-  cors({
-    origin: '*', 
-    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-  })
-);
-app.use(express.json());
-
-// Setup file uploads directory
-const uploadDir = path.join(process.cwd(), 'uploads');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
-}
-app.use('/uploads', express.static(uploadDir));
-
+const allowedMimeTypes = new Set(['image/jpeg', 'image/png', 'image/webp'])
 const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, 'uploads/'),
-  filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-    cb(null, `${uniqueSuffix}${path.extname(file.originalname)}`);
+  destination: (_req, _file, callback) => callback(null, uploadDir),
+  filename: (_req, file, callback) => {
+    const safeExtension = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' }[file.mimetype] || '.img'
+    callback(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${safeExtension}`)
   },
-});
-const upload = multer({ storage });
+})
+const upload = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, callback) => allowedMimeTypes.has(file.mimetype) ? callback(null, true) : callback(new Error('Only JPG, PNG or WEBP images are allowed.')),
+})
+const submitLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many submissions. Please try again later.' } })
+const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many login attempts. Please try again later.' } })
 
-// MongoDB Connection
-const MONGO_URI =
-  process.env.MONGO_URI ||
-  'mongodb+srv://khushalimistry_db_user:A1q8ko43vYRcwsMo@sih.oxkh9pc.mongodb.net/hackathon?appName=SIH';
-
-mongoose
-  .connect(MONGO_URI)
-  .then(() => console.log('MongoDB Connected to "hackathon" database successfully'))
-  .catch((err) => console.error('MongoDB Connection Error:', err));
-
-// Schema Definition
-const issueSchema = new mongoose.Schema(
-  {
-    customId: { type: String },
-    title: { type: String, required: true },
-    category: { type: String, required: true },
-    description: { type: String, required: true },
-    priority: { type: String, default: 'Medium' },
-    status: { type: String, default: 'Pending' },
-    citizen: { type: String, default: 'Anonymous' },
-    location: { type: String, default: 'Mumbai, Maharashtra' },
-    safetyRisk: { type: Boolean, default: false },
-    additional: { type: String },
-    imageUrl: { type: String },
-  },
-  { timestamps: true }
-);
+const issueSchema = new mongoose.Schema({
+  customId: { type: String, unique: true, sparse: true },
+  title: { type: String, required: true, trim: true, maxlength: 120 },
+  category: { type: String, required: true, trim: true, maxlength: 80 },
+  description: { type: String, required: true, trim: true, maxlength: 3000 },
+  priority: { type: String, enum: ['Low', 'Medium', 'High', 'Critical'], default: 'Medium' },
+  status: { type: String, enum: ['Pending', 'In Progress', 'Resolved'], default: 'Pending' },
+  citizen: { type: String, default: 'Anonymous', maxlength: 100 },
+  location: { type: String, default: 'Mumbai, Maharashtra', maxlength: 250 },
+  latitude: { type: Number, min: -90, max: 90 },
+  longitude: { type: Number, min: -180, max: 180 },
+  safetyRisk: { type: Boolean, default: false },
+  confirmations: { type: Number, default: 0, min: 0 },
+  additional: { type: String, maxlength: 2000 },
+  imageUrl: { type: String },
+}, { timestamps: true })
 
 issueSchema.pre('save', async function () {
   if (!this.customId) {
-    const count = await mongoose.model('Issue').countDocuments();
-    const sequence = String(count + 1).padStart(4, '0');
-    this.customId = `JS-${sequence}`;
+    const latest = await mongoose.model('Issue').findOne({}, { customId: 1 }).sort({ createdAt: -1 }).lean()
+    const previous = Number(latest?.customId?.replace('JS-', '') || 0)
+    this.customId = `JS-${String(previous + 1).padStart(6, '0')}`
   }
-});
+})
+const Issue = mongoose.models.Issue || mongoose.model('Issue', issueSchema, 'issues')
 
-const Issue = mongoose.model('Issue', issueSchema, 'issues');
-
-// =================================================================
-// ROUTES
-// =================================================================
-
-// Create new report
-app.post('/api/complaints', upload.single('image'), async (req, res) => {
+function requireDatabase(_req, res, next) {
+  if (mongoose.connection.readyState !== 1) return res.status(503).json({ error: 'Database is not connected. Configure MONGO_URI in the deployment environment.' })
+  next()
+}
+function requireAdmin(req, res, next) {
+  const token = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : ''
+  if (!token || !process.env.JWT_SECRET) return res.status(401).json({ error: 'Administrator authentication required.' })
   try {
-    const { title, category, description, citizen, severity, priority, location, safetyRisk, additional } = req.body;
-
-    const imageUrl = req.file ? `/uploads/${req.file.filename}` : null;
-
-    const newIssue = new Issue({
-      title: title || `${category || 'Civic'} issue`,
-      category: category || 'General',
-      description: description || 'No description provided',
-      citizen: citizen || 'Anonymous Citizen',
-      priority: severity || priority || 'Medium',
-      location: location || 'Mumbai, Maharashtra',
-      safetyRisk: safetyRisk === 'true' || safetyRisk === true,
-      additional: additional || '',
-      imageUrl,
-    });
-
-    await newIssue.save();
-    console.log('Saved new complaint:', newIssue.customId);
-    res.status(201).json({ message: 'Issue recorded successfully', issue: newIssue });
-  } catch (error) {
-    console.error('Save Error:', error);
-    res.status(500).json({ error: error.message || 'Failed to record issue.' });
+    const payload = jwt.verify(token, process.env.JWT_SECRET)
+    if (payload.role !== 'admin') return res.status(403).json({ error: 'Administrator access required.' })
+    req.admin = payload
+    next()
+  } catch {
+    return res.status(401).json({ error: 'Your session is invalid or expired. Please sign in again.' })
   }
-});
+}
+function formatIssue(issue) {
+  const item = issue.toObject ? issue.toObject() : issue
+  return {
+    id: item.customId || String(item._id), mongoId: String(item._id), customId: item.customId,
+    title: item.title, description: item.description, category: item.category,
+    priority: item.priority, severity: item.priority, status: item.status,
+    citizen: item.citizen, location: item.location, latitude: item.latitude,
+    longitude: item.longitude, coordinates: [item.latitude, item.longitude], city: 'Mumbai',
+    imageUrl: item.imageUrl || null, confirmations: item.confirmations || 0, createdAt: item.createdAt,
+  }
+}
 
-// Admin Stats Endpoint
-app.get('/api/admin/stats', async (req, res) => {
+app.get('/api/health', (_req, res) => res.json({ status: 'ok', database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected' }))
+
+app.post('/api/auth/login', loginLimiter, (req, res) => {
+  const { email, password } = req.body || {}
+  const expectedEmail = process.env.ADMIN_EMAIL || ''
+  const expectedPassword = process.env.ADMIN_PASSWORD || ''
+  const secret = process.env.JWT_SECRET || ''
+  if (!expectedEmail || !expectedPassword || secret.length < 32) return res.status(503).json({ message: 'Admin login is not configured. Set ADMIN_EMAIL, ADMIN_PASSWORD and a 32+ character JWT_SECRET.' })
+  const safeEqual = (a, b) => {
+    const left = Buffer.from(String(a))
+    const right = Buffer.from(String(b))
+    return left.length === right.length && crypto.timingSafeEqual(left, right)
+  }
+  if (!safeEqual(email || '', expectedEmail) || !safeEqual(password || '', expectedPassword)) return res.status(401).json({ message: 'Incorrect email or password.' })
+  const user = { name: 'JanSetu Administrator', email: expectedEmail, role: 'admin' }
+  const token = jwt.sign(user, secret, { expiresIn: '8h', issuer: 'jansetu' })
+  res.json({ user, token })
+})
+
+app.post('/api/complaints', requireDatabase, submitLimiter, (req, res, next) => {
+  upload.single('image')(req, res, (error) => {
+    if (error) return res.status(400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be 5 MB or smaller.' : 'Upload a JPG, PNG or WEBP image.' })
+    next()
+  })
+}, async (req, res) => {
   try {
-    const total = await Issue.countDocuments();
-    const pending = await Issue.countDocuments({ status: 'Pending' });
-    const inProgress = await Issue.countDocuments({ status: 'In Progress' });
-    const resolved = await Issue.countDocuments({ status: 'Resolved' });
-
-    res.status(200).json({ total, pending, inProgress, resolved });
+    const { title, category, description, severity, priority, location, latitude, longitude, safetyRisk, additional } = req.body
+    if (!title?.trim() || !category?.trim() || !description?.trim()) return res.status(400).json({ error: 'Title, category and description are required.' })
+    const lat = latitude === undefined || latitude === '' ? undefined : Number(latitude)
+    const lng = longitude === undefined || longitude === '' ? undefined : Number(longitude)
+    if ((lat !== undefined && (!Number.isFinite(lat) || lat < -90 || lat > 90)) || (lng !== undefined && (!Number.isFinite(lng) || lng < -180 || lng > 180))) return res.status(400).json({ error: 'Invalid map coordinates.' })
+    const issue = await Issue.create({
+      title: title.trim(), category: category.trim(), description: description.trim(),
+      priority: ['Low', 'Medium', 'High', 'Critical'].includes(severity || priority) ? (severity || priority) : 'Medium',
+      location: String(location || 'Mumbai, Maharashtra').slice(0, 250), latitude: lat, longitude: lng,
+      safetyRisk: ['true', true].includes(safetyRisk), additional: String(additional || '').slice(0, 2000),
+      imageUrl: req.file ? `/uploads/${req.file.filename}` : null,
+    })
+    res.status(201).json({ message: 'Issue recorded successfully', issue: formatIssue(issue) })
   } catch (error) {
-    res.status(500).json({ error: 'Failed to fetch metrics.' });
+    if (req.file) fs.promises.unlink(req.file.path).catch(() => {})
+    console.error('Complaint save failed:', error.message)
+    res.status(500).json({ error: 'Failed to record the complaint.' })
   }
-});
+})
 
-// Admin/Public Reports Endpoint
-app.get('/api/admin/reports', async (req, res) => {
+app.get('/api/reports', requireDatabase, async (_req, res) => {
+  try { res.json((await Issue.find().sort({ createdAt: -1 }).limit(500).lean()).map(formatIssue)) }
+  catch (error) { console.error(error); res.status(500).json({ error: 'Failed to fetch reports.' }) }
+})
+const confirmationLimiter = rateLimit({ windowMs: 24 * 60 * 60 * 1000, max: 5, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Daily confirmation limit reached from this connection.' } })
+app.post('/api/reports/:id/confirm', requireDatabase, confirmationLimiter, async (req, res) => {
   try {
-    const reports = await Issue.find().sort({ createdAt: -1 });
+    const id = req.params.id
+    const query = mongoose.isValidObjectId(id) ? { $or: [{ customId: id }, { _id: id }] } : { customId: id }
+    const issue = await Issue.findOneAndUpdate(query, { $inc: { confirmations: 1 } }, { new: true })
+    if (!issue) return res.status(404).json({ error: 'Complaint not found.' })
+    res.json({ confirmations: issue.confirmations })
+  } catch { res.status(500).json({ error: 'Unable to confirm this report.' }) }
+})
 
-    // Dynamic host detection so images load across network
-    const host = req.headers.host || `localhost:${PORT}`;
-    const protocol = req.protocol || 'http';
-
-    const formatted = reports.map((r) => {
-      // Safe coordinate parser to avoid map render crashes
-      let coords = [19.076, 72.8777]; // Default Mumbai center
-      if (r.location && r.location.includes(',')) {
-        const parts = r.location.split(',').map((p) => parseFloat(p.trim()));
-        if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
-          coords = parts;
-        }
-      }
-
-      return {
-        id: r.customId || String(r._id),
-        mongoId: String(r._id),
-        title: r.title || r.category || 'Civic Complaint',
-        description: r.description || 'No description available',
-        category: r.category || 'General',
-        priority: r.priority || 'Medium',
-        severity: r.priority || 'Medium',
-        status: r.status || 'Pending',
-        citizen: r.citizen || 'Anonymous',
-        location: r.location || 'Mumbai, Maharashtra',
-        city: 'Mumbai',
-        coordinates: coords,
-        // CHANGED: dynamically binds current request host instead of hardcoded localhost
-        imageUrl: r.imageUrl ? `${protocol}://${host}${r.imageUrl}` : null,
-        createdAt: r.createdAt ? new Date(r.createdAt).toISOString() : new Date().toISOString(),
-      };
-    });
-
-    res.status(200).json(formatted);
-  } catch (error) {
-    console.error('Fetch error:', error);
-    res.status(500).json({ error: 'Failed to fetch issues.' });
-  }
-});
-
-// Admin Status Update
-app.patch('/api/admin/reports/:id/status', async (req, res) => {
+app.get('/api/stats', requireDatabase, async (_req, res) => {
   try {
-    const { id } = req.params;
-    const { status } = req.body;
+    const [total, pending, inProgress, resolved] = await Promise.all([
+      Issue.countDocuments(), Issue.countDocuments({ status: 'Pending' }),
+      Issue.countDocuments({ status: 'In Progress' }), Issue.countDocuments({ status: 'Resolved' }),
+    ])
+    res.json({ total, pending, inProgress, resolved })
+  } catch { res.status(500).json({ error: 'Failed to fetch metrics.' }) }
+})
+app.get('/api/admin/reports', requireAdmin, requireDatabase, async (_req, res) => {
+  try { res.json((await Issue.find().sort({ createdAt: -1 }).limit(500)).map(formatIssue)) }
+  catch { res.status(500).json({ error: 'Failed to fetch reports.' }) }
+})
+app.get('/api/admin/stats', requireAdmin, requireDatabase, async (_req, res) => {
+  try {
+    const [total, pending, inProgress, resolved] = await Promise.all([
+      Issue.countDocuments(), Issue.countDocuments({ status: 'Pending' }),
+      Issue.countDocuments({ status: 'In Progress' }), Issue.countDocuments({ status: 'Resolved' }),
+    ])
+    res.json({ total, pending, inProgress, resolved })
+  } catch { res.status(500).json({ error: 'Failed to fetch metrics.' }) }
+})
+app.get('/api/complaints', requireAdmin, requireDatabase, async (_req, res) => {
+  try { res.json({ complaints: (await Issue.find().sort({ createdAt: -1 }).limit(500)).map(formatIssue) }) }
+  catch { res.status(500).json({ error: 'Failed to fetch complaints.' }) }
+})
+app.get('/api/analytics/by-category', requireAdmin, requireDatabase, async (_req, res) => {
+  try { res.json({ categories: await Issue.aggregate([{ $group: { _id: '$category', count: { $sum: 1 } } }, { $sort: { count: -1 } }, { $project: { _id: 0, category: '$_id', count: 1 } }]) }) }
+  catch { res.status(500).json({ error: 'Failed to fetch analytics.' }) }
+})
+app.get('/api/analytics/by-department', requireAdmin, requireDatabase, async (_req, res) => {
+  try { res.json({ departments: await Issue.aggregate([{ $group: { _id: '$category', count: { $sum: 1 } } }, { $sort: { count: -1 } }, { $project: { _id: 0, department: '$_id', count: 1 } }]) }) }
+  catch { res.status(500).json({ error: 'Failed to fetch analytics.' }) }
+})
+app.patch('/api/admin/reports/:id/status', requireAdmin, requireDatabase, async (req, res) => {
+  try {
+    const { status } = req.body || {}
+    if (!['Pending', 'In Progress', 'Resolved'].includes(status)) return res.status(400).json({ error: 'Invalid complaint status.' })
+    const id = req.params.id
+    const query = mongoose.isValidObjectId(id) ? { $or: [{ customId: id }, { _id: id }] } : { customId: id }
+    const updated = await Issue.findOneAndUpdate(query, { status }, { new: true, runValidators: true })
+    if (!updated) return res.status(404).json({ error: 'Complaint not found.' })
+    res.json(formatIssue(updated))
+  } catch { res.status(500).json({ error: 'Failed to update complaint status.' }) }
+})
 
-    const updated = await Issue.findOneAndUpdate(
-      { $or: [{ customId: id }, { _id: mongoose.Types.ObjectId.isValid(id) ? id : null }] },
-      { status },
-      { new: true }
-    );
+// Serve the built React app from the same origin, so production needs one Render service.
+const distDir = path.join(__dirname, 'dist')
+if (fs.existsSync(distDir)) {
+  app.use(express.static(distDir, { maxAge: '1h', index: false }))
+  app.use((req, res, next) => req.path.startsWith('/api/') || req.path.startsWith('/uploads/') ? next() : res.sendFile(path.join(distDir, 'index.html')))
+}
+app.use((error, _req, res, _next) => {
+  console.error('Unhandled request error:', error.message)
+  res.status(500).json({ error: 'An unexpected server error occurred.' })
+})
 
-    if (!updated) return res.status(404).json({ error: 'Issue not found.' });
+if (process.env.MONGO_URI) {
+  mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 10000 })
+    .then(() => console.log('Connected to MongoDB'))
+    .catch((error) => console.error('MongoDB connection failed:', error.message))
+} else {
+  console.warn('MONGO_URI is not configured. Database-backed features will return HTTP 503.')
+}
 
-    res.status(200).json(updated);
-  } catch (error) {
-    res.status(500).json({ error: 'Failed to update issue status.' });
-  }
-});
-
-// CHANGED: Listens on '0.0.0.0' so external PCs on the network can connect
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server running on port ${PORT} (Accessible across local network)`);
-});
+app.listen(PORT, '0.0.0.0', () => console.log(`JanSetu server listening on port ${PORT}`))

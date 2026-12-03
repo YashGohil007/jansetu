@@ -1,4 +1,4 @@
-﻿import { useState } from 'react'
+import { useState } from 'react'
 import { ArrowRight, Eye, EyeOff, LockKeyhole, UserRound } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import DemoDigiLocker from './components/DemoDigiLocker'
@@ -30,16 +30,13 @@ function Login() {
 		setError('')
 		try {
 			if (username.includes('@')) {
-				const response = await fetch('http://localhost:5000/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: username.trim(), password }) })
+				const response = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: username.trim(), password }) })
 				const payload = await response.json()
 				if (!response.ok) throw new Error(payload.message || 'Incorrect username or password. Please try again.')
 				setDemoAuth({ ...payload.user, token: payload.token })
 				return navigate(payload.user.role === 'admin' ? '/admin' : payload.user.role === 'authority' ? '/authority' : '/')
 			}
-			if (username === 'admin' && password === 'admin123') { setDemoAuth({ role: 'Admin' }); return navigate('/admin') }
-			if (username === 'authority' && password === 'authority123') { setDemoAuth({ role: 'Authority', department: 'Roads' }); return navigate('/authority') }
-			if (username === 'Anushka_Shettigar' && password === 'citizen123') { setDemoAuth({ role: 'Citizen' }); return navigate('/') }
-			throw new Error('Incorrect username or password. Please try again.')
+			throw new Error('Use your administrator email and password, or continue as a citizen.')
 		} catch (submitError) {
 			setError(submitError.message)
 			setIsProcessing(false)
@@ -54,8 +51,8 @@ function Login() {
 			<h1 id="login-title">Login</h1>
 			<p className="login-intro">Access your JanSetu account and stay connected to civic action.</p>
 			<form onSubmit={handleSubmit}>
-				<label htmlFor="username">Username</label>
-				<div className="login-input-wrap"><UserRound size={17} /><input id="username" name="username" value={credentials.username} onChange={handleChange} autoComplete="username" placeholder="Enter your username" required /></div>
+				<label htmlFor="username">Administrator email</label>
+				<div className="login-input-wrap"><UserRound size={17} /><input id="username" name="username" value={credentials.username} onChange={handleChange} autoComplete="username" placeholder="Enter administrator email (citizens can continue below)" required /></div>
 				<label htmlFor="password">Password</label>
 				<div className="login-input-wrap"><LockKeyhole size={17} /><input id="password" name="password" value={credentials.password} onChange={handleChange} type={showPassword ? 'text' : 'password'} autoComplete="current-password" placeholder="Enter your password" required /><button type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button></div>
 				<div className="login-options"><label><input type="checkbox" /> <span>Remember me</span></label><button type="button" onClick={() => setNotice('Password recovery will be available soon.')}>Forgot password?</button></div>
@@ -64,11 +61,12 @@ function Login() {
 				{notice && <p className="login-notice" role="status">{notice}</p>}
 			</form>
 			<div className="login-divider"><span>OR</span></div>
-			<button className="digilocker-button" type="button" onClick={() => { setNotice(''); setShowDigiLocker(true) }}>Continue with DigiLocker</button>
+			<button className="digilocker-button" type="button" onClick={() => { setNotice(''); setShowDigiLocker(true) }}>Try DigiLocker demo</button>
+			<button className="digilocker-button" type="button" onClick={() => { setDemoAuth({ role: 'citizen', name: 'Citizen' }); navigate('/') }}>Continue as a citizen</button>
 			<p className="login-register">Don't have an account? <button type="button" onClick={() => setNotice('Registration will be available soon.')}>Register</button></p>
 		</section>
 		<p className="login-footnote">Public service, made simpler.</p>
-		{showDigiLocker && <DemoDigiLocker onCancel={() => setShowDigiLocker(false)} onVerified={() => { setDemoAuth({ role: 'Citizen' }); navigate('/') }} />}
+		{showDigiLocker && <DemoDigiLocker onCancel={() => setShowDigiLocker(false)} onVerified={() => { setDemoAuth({ role: 'citizen', name: 'Citizen' }); navigate('/') }} />}
 	</main>
 }
 
